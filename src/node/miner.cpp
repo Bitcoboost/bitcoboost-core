@@ -38,7 +38,8 @@ int64_t UpdateTime(CBlockHeader* pblock, const Consensus::Params& consensusParam
     }
 
     // Updating time can change work required on testnet:
-    if (consensusParams.fPowAllowMinDifficultyBlocks) {
+    // Bitcoboost 1.2.0: e anche con la discesa d'emergenza (i nBits dipendono dall'orario del blocco)
+    if (consensusParams.fPowAllowMinDifficultyBlocks || consensusParams.nEmergenzaHeight > 0) {
         pblock->nBits = GetNextWorkRequired(pindexPrev, pblock, consensusParams);
     }
 

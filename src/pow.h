@@ -15,6 +15,10 @@ class CBlockIndex;
 class uint256;
 
 unsigned int GetNextWorkRequired(const CBlockIndex* pindexLast, const CBlockHeader *pblock, const Consensus::Params&);
+/** Bitcoboost 1.2.0: livello della discesa d'emergenza (0 = nessuna) per il blocco che segue pindexLast, dato l'orario del blocco nuovo. */
+int BBLivelloEmergenza(const CBlockIndex* pindexLast, int64_t nTimeBlocco, const Consensus::Params&);
+/** Bitcoboost 1.2.0: i nBits del blocco sono ammessi? (uguali ai richiesti, oppure un livello d'emergenza indietro) */
+bool BBNBitsAmmessi(const CBlockIndex* pindexLast, const CBlockHeader& block, const Consensus::Params&);
 unsigned int CalculateNextWorkRequired(const CBlockIndex* pindexLast, int64_t nFirstBlockTime, const Consensus::Params&);
 
 /** Check whether a block hash satisfies the proof-of-work requirement specified by nBits */

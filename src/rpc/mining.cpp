@@ -753,6 +753,10 @@ static RPCHelpMan getblocktemplate()
             nTransactionsUpdatedLastLP = nTransactionsUpdatedLast;
         }
 
+        // Bitcoboost 1.2.0: livello d'emergenza all'inizio dell'attesa; se cambia, il modello va rifatto coi nBits nuovi
+        const CBlockIndex* bb_tip_lp = active_chain.Tip();
+        const Consensus::Params& bb_cons_lp = chainman.GetParams().GetConsensus();
+        const int bb_livello_lp = BBLivelloEmergenza(bb_tip_lp, TicksSinceEpoch<std::chrono::seconds>(NodeClock::now()), bb_cons_lp);
         // Release lock while waiting
         LEAVE_CRITICAL_SECTION(cs_main);
         {
@@ -766,6 +770,9 @@ static RPCHelpMan getblocktemplate()
                     // Timeout: Check transactions for update
                     // without holding the mempool lock to avoid deadlocks
                     if (mempool.GetTransactionsUpdated() != nTransactionsUpdatedLastLP)
+                        break;
+                    // Bitcoboost 1.2.0: catena ferma e livello d'emergenza cambiato -> nuovi nBits per ponti e pool
+                    if (BBLivelloEmergenza(bb_tip_lp, TicksSinceEpoch<std::chrono::seconds>(NodeClock::now()), bb_cons_lp) != bb_livello_lp)
                         break;
                     checktxtime += std::chrono::seconds(10);
                 }

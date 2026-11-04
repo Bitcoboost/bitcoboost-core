@@ -81,6 +81,48 @@ static bool BBLwmaAttivo(const CBlockIndex* pindexLast, const Consensus::Params&
     return false;
 }
 
+// --- Bitcoboost 1.2.0: DISCESA D'EMERGENZA. A catena ferma la LWMA non vede blocchi e non puo' scendere: qui, in base
+// all'orario del blocco nuovo, il target raddoppia per ogni nEmergenzaAttesa trascorsa dal blocco precedente. ---
+int BBLivelloEmergenza(const CBlockIndex* pindexLast, int64_t nTimeBlocco, const Consensus::Params& params)
+{
+    if (params.nEmergenzaHeight <= 0 || pindexLast->nHeight + 1 < params.nEmergenzaHeight) return 0;
+    if (params.nEmergenzaAttesa <= 0) return 0;
+    // Il «tempo fermo» si misura dall'orario PIU' ALTO degli ultimi 11 blocchi, non dal solo blocco precedente: un orario
+    // gonfiato (+2 h, il massimo ammesso) alza l'asticella per i dieci blocchi successivi, quindi lo sconto si puo' ottenere al
+    // massimo una volta ogni undici blocchi; misurando dal solo precedente, con blocchi onesti in mezzo si otterrebbe quasi sempre.
+    int64_t riferimento = pindexLast->GetBlockTime();
+    const CBlockIndex* p = pindexLast;
+    for (int i = 1; i < 11 && p->pprev; i++) { p = p->pprev; if (p->GetBlockTime() > riferimento) riferimento = p->GetBlockTime(); }
+    const int64_t trascorso = nTimeBlocco - riferimento;
+    if (trascorso < params.nEmergenzaAttesa) return 0;
+    int64_t livello = trascorso / params.nEmergenzaAttesa;
+    if (livello > params.nEmergenzaLivelloMax) livello = params.nEmergenzaLivelloMax;
+    return (int)livello;
+}
+
+static unsigned int BBApplicaEmergenza(unsigned int nBitsBase, int livello, const Consensus::Params& params)
+{
+    if (livello <= 0) return nBitsBase;
+    const arith_uint256 powLimit = UintToArith256(params.powLimit);
+    arith_uint256 target;
+    target.SetCompact(nBitsBase);
+    for (int i = 0; i < livello; i++) {
+        if (target > (powLimit >> 1)) { target = powLimit; break; }
+        target <<= 1;
+    }
+    if (target > powLimit) target = powLimit;
+    return target.GetCompact();
+}
+
+bool BBNBitsAmmessi(const CBlockIndex* pindexLast, const CBlockHeader& block, const Consensus::Params& params)
+{
+    if (block.nBits == GetNextWorkRequired(pindexLast, &block, params)) return true;
+    if (!BBLwmaAttivo(pindexLast, params)) return false;
+    const int livello = BBLivelloEmergenza(pindexLast, block.GetBlockTime(), params);
+    // tolleranza di UN livello: il modello di blocco puo' essere stato preparato prima che scattasse il livello successivo
+    return livello >= 1 && block.nBits == BBApplicaEmergenza(LwmaGetNextWorkRequired(pindexLast, params), livello - 1, params);
+}
+
 unsigned int GetNextWorkRequired(const CBlockIndex* pindexLast, const CBlockHeader *pblock, const Consensus::Params& params)
 {
     assert(pindexLast != nullptr);
@@ -88,7 +130,10 @@ unsigned int GetNextWorkRequired(const CBlockIndex* pindexLast, const CBlockHead
 
     // Bitcoboost: dall'attivazione, difficolta ricalcolata a OGNI blocco (LWMA).
     if (BBLwmaAttivo(pindexLast, params)) {
-        return LwmaGetNextWorkRequired(pindexLast, params);
+        const unsigned int base = LwmaGetNextWorkRequired(pindexLast, params);
+        // Bitcoboost 1.2.0: discesa d'emergenza in base all'orario del blocco nuovo (pblock nullo = nessuna)
+        const int livello = pblock ? BBLivelloEmergenza(pindexLast, pblock->GetBlockTime(), params) : 0;
+        return BBApplicaEmergenza(base, livello, params);
     }
 
     // Bitcoboost: usa l'intervallo di retarget appropriato (veloce in early launch, normale dopo).

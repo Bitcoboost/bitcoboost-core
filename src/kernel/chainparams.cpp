@@ -105,6 +105,9 @@ public:
         consensus.nLwmaTime = 1789120800;   // LWMA: attivazione a DATA (median-time-past)
         consensus.nLwmaHeight = 20100;  // da qui headerssync non pretende nBits costanti
         consensus.nLwmaWindow = 90;
+        consensus.nEmergenzaHeight = 28800;   // 1.2.0 discesa d'emergenza: altezza di attivazione (0 = spenta)
+        consensus.nEmergenzaAttesa = 7200;
+        consensus.nEmergenzaLivelloMax = 5;
 
         // BIP9 deployments
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].bit = 28;
@@ -318,6 +321,36 @@ public:
                 {21580, uint256S("0000000005bf22c1592de8c186eccb65869eda4d6a0928628023d3d6f1f94ff8")},
                 {21700, uint256S("0000000000b1467469d136adfef9d50fd286776deedd131462ff5f7d1cfa8f61")},
                 {21880, uint256S("0000000005de5a4e99ac3a061c26e627222a6a245f59ed1aacdf3c64b94910ca")},
+                {22020, uint256S("000000000128fe678d5ede5197192f847810c3fc32e892f7d5a33c7bf71e8d71")},
+                {22140, uint256S("000000000236567dc1889358459b206de14721ed82dd5063d1507f37cc45bdc1")},
+                {22280, uint256S("0000000002c14d262ee8673dbfa04680b4a0b585f10ded0629e53d1129528e61")},
+                {22420, uint256S("000000000539400ea0740d4da0b86fca231e06404531e0152a07c2463022c74c")},
+                {22600, uint256S("000000000208f4cbbc791da045aef8574248f715f5bdd2c627ee390bfaf8da70")},
+                {22740, uint256S("000000000193ccb4ab2317fdccd091caea78c93f0cf4210485b754d6119932eb")},
+                {22860, uint256S("000000000394c46c5ae14cbc227fe6fa770fcad6f3a5c6b1d8a846ad0ffdaaa2")},
+                {23420, uint256S("0000000002bd73c748dff8d1f499d6d704e5671c8c0befdc335b4852fe5b64dd")},
+                {23580, uint256S("00000000035182c8c67716707e50eb5d27bc8463861fa33a5226b670ccc8d4b9")},
+                {23720, uint256S("0000000003385f599d3ce5b1f17cb43a85660cf1f4c20a1f8d769ba373b8761d")},
+                {23860, uint256S("000000000374f57207e646ef20bb0e685c37fb0dbb7015df6ea1cb3c4c654b23")},
+                {24000, uint256S("0000000004d15e08349d5439de825bbb8692ee0989bf6d9af18c915dadfc82ee")},
+                {24160, uint256S("0000000006fe548f54aca68ab56cb0d55f4c9d604bccf7c866ff429d440a168e")},
+                {24280, uint256S("00000000039668c4345a1222fd815fd3094b619efe6875d988da31026e916458")},
+                {24420, uint256S("0000000001d907708f612708917708955392228e95a04cbec608b9ba028e3520")},
+                {24560, uint256S("0000000003fc43bbdc115de0e4bc3c50d41e9e384500cca92b4ae545557a649e")},
+                {24720, uint256S("0000000002100656ecda6809881d9a12559aacf818d0fab86f6335b27e7c8de6")},
+                {24860, uint256S("0000000000facd809f5e54e0be6f5207b9ba47a3d62639f0012ac1376b6762af")},
+                {25020, uint256S("0000000002046d5cc82b777f2d9ebd16412360c6a120b722711ab7176d0d06f1")},
+                {25160, uint256S("0000000000db4b850559dfc9cccf2e8f1bec0b6e600e0da2bc4ac0be289fc8ae")},
+                {25300, uint256S("00000000001398790267d4d1af1e5c8efc40ca06f24add947fef222dba85ec85")},
+                {25440, uint256S("000000000211ccb62ec486799ee6bccf1df7bb6b42ad7d4036c9146fcd3f608f")},
+                {25580, uint256S("0000000000ecd849db4bd2ee5fb4aa86a2ea9f18dca755fc3bb7600660dc982b")},
+                {25720, uint256S("0000000003e6fad13758430070b0aa7d0007b2013dc768164b88afd1911d2dfb")},
+                {25880, uint256S("0000000001dfc6979138a277b7fd529dd58affd93d0639afba715313333950a8")},
+                {26020, uint256S("0000000000d32f3b19e745f1f77e08da3764e85161040191d84328040222026a")},
+                {26160, uint256S("0000000000638b6366b2eeb990aad1abc198bb1d2798672521ddf47843354e24")},
+                {26300, uint256S("000000000210d55f9b6641df2ac2435825cc2c0099091fc49f8f322739589fbf")},
+                {26440, uint256S("000000000044c3f0d4205438115abc332718a0c7cd79eafbc32d83812b4d763b")},
+                {27560, uint256S("000000000690ad9f77bba63f534b4d4d4b8f0a3692b79ae41e70ba9fa2384159")},
             }
         };
 

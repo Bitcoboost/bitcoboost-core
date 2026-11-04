@@ -124,6 +124,12 @@ struct Params {
     int64_t nLwmaTime{0};
     int64_t nLwmaHeight{0};
     int64_t nLwmaWindow{90};
+    /** Bitcoboost 1.2.0 — discesa d'emergenza: se dal blocco precedente all'orario del blocco nuovo sono passati almeno
+     *  nEmergenzaAttesa secondi, il target LWMA raddoppia per ogni attesa trascorsa (livello = trascorso/attesa, al massimo
+     *  nEmergenzaLivelloMax). nEmergenzaHeight = altezza di attivazione (0 = spenta). */
+    int64_t nEmergenzaHeight{0};
+    int64_t nEmergenzaAttesa{7200};
+    int64_t nEmergenzaLivelloMax{5};
     std::chrono::seconds PowTargetSpacing() const
     {
         return std::chrono::seconds{nPowTargetSpacing};

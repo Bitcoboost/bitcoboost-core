@@ -210,12 +210,16 @@ bool Sock::WaitMany(std::chrono::milliseconds timeout, EventsPerSock& events_per
         const auto& s = sock->m_socket;
         if (events.requested & RECV) {
             FD_SET(s, &recv);
+            // CVE-2026-117350 (Bitcoin Core #36665): eccezioni (dati TCP urgenti) sorvegliate SOLO se la lettura
+            // non e' in pausa, altrimenti un peer aggira il freno del buffer di ricezione.
+            FD_SET(s, &err);
         }
         if (events.requested & SEND) {
             FD_SET(s, &send);
         }
-        FD_SET(s, &err);
-        socket_max = std::max(socket_max, s);
+        if (events.requested & (RECV | SEND)) {
+            socket_max = std::max(socket_max, s);
+        }
     }
 
     timeval tv = MillisToTimeval(timeout);
