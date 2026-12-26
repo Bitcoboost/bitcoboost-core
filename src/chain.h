@@ -139,6 +139,10 @@ enum BlockStatus : uint32_t {
      * should not be used elsewhere.
      */
     BLOCK_ASSUMED_VALID      =   256,
+
+    /** [1.3.0] Accanto a BLOCK_FAILED_VALID: rifiutato dalle NOSTRE regole nuove (sconto corretto, limite ai riordini), non falso per tutti.
+     *  Chi manda i blocchi di quel ramo non si punisce. La 1.2.0 ignora questo segno e rispetta il marchio. */
+    BLOCK_RIFIUTATO_BB       =   1 << 20,
 };
 
 /** The block chain is a tree shaped structure starting with the
@@ -207,6 +211,11 @@ public:
 
     //! (memory only) Sequential id assigned to distinguish order in which blocks are received.
     int32_t nSequenceId{0};
+
+    //! (memory only) [1.3.0] Ora (GetTime) in cui questo blocco e' stato COLLEGATO alla catena attiva (ConnectTip); 0 = caricato
+    //! dal disco all'avvio (= «vecchio», finalizzabile). Non si salva su disco. Serve al ritardo di finalizzazione del limite ai riordini:
+    //! si misura dal collegamento e non dall'arrivo dell'intestazione, che chi annuncia in anticipo potrebbe far «invecchiare» a piacere.
+    int64_t nTimeConnectedBB{0};
 
     //! (memory only) Maximum nTime in the chain up to and including this block.
     unsigned int nTimeMax{0};

@@ -33,8 +33,10 @@
 #include <versionbits.h>
 
 #include <atomic>
+#include <deque>
 #include <map>
 #include <memory>
+#include <limits>
 #include <optional>
 #include <set>
 #include <stdint.h>
@@ -592,6 +594,15 @@ public:
      */
     std::set<CBlockIndex*, node::CBlockIndexWorkComparator> setBlockIndexCandidates;
 
+    /** [1.3.0] Blocco finalizzato del limite ai riordini: nessuna catena concorrente che biforchi SOTTO di lui viene seguita.
+     *  Copia su disco in finalizzato_bb.txt; nullptr = nessuno (regola spenta, nessun blocco abbastanza vecchio, ...). Arretra se il blocco viene
+     *  scollegato (DisconnectTip) o invalidato (InvalidChainFound), come pindexFinalized di Bitcoin ABC. */
+    const CBlockIndex* m_finalizzatoBB GUARDED_BY(::cs_main){nullptr};
+    /** [1.3.0] Ultimo finalizzato scritto su disco (insieme allo stato, in FlushStateToDisk); nullptr = nessuno. Per la RPC. */
+    const CBlockIndex* m_finalizzatoSalvatoBB GUARDED_BY(::cs_main){nullptr};
+    /** [1.3.0] Altezza piu' bassa dei blocchi la cui eta' in catena e' stata ripresa dal disco all'avvio (massimo = nessuno). */
+    int m_altezzaEtaBB GUARDED_BY(::cs_main){std::numeric_limits<int>::max()};
+
     //! @returns A reference to the in-memory cache of the UTXO set.
     CCoinsViewCache& CoinsTip() EXCLUSIVE_LOCKS_REQUIRED(::cs_main)
     {
@@ -762,6 +773,11 @@ private:
 
     void CheckForkWarningConditions() EXCLUSIVE_LOCKS_REQUIRED(cs_main);
     void InvalidChainFound(CBlockIndex* pindexNew) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+    /** [1.3.0] Aggiorna m_finalizzatoBB dopo il collegamento di una nuova punta (ritardo di finalizzazione). */
+    void AggiornaFinalizzatoBB(const CBlockIndex* pindexNew) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+    /** [1.3.0] Il finalizzato sopravvive al riavvio: salvato in <datadir>/finalizzato_bb.txt, ripristinato in LoadChainTip. */
+    void SalvaFinalizzatoBB() EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+    void RipristinaFinalizzatoBB() EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
     /**
      * Make mempool consistent after a reorg, by re-adding or recursively erasing
@@ -1014,6 +1030,16 @@ public:
      * instead of putting things in this set.
      */
     std::set<CBlockIndex*> m_failed_blocks;
+
+    /** [1.3.0] Intestazioni gia' rifiutate perche' valide solo con lo sconto d'emergenza della 1.2.0: si scartano senza rifare i conti.
+     *  Ognuna costa fatica vera a chi la fa; oltre 1.000 si dimentica la piu' vecchia. */
+    std::set<uint256> m_regola_vecchia_bb GUARDED_BY(::cs_main);
+    std::deque<uint256> m_regola_vecchia_ordine_bb GUARDED_BY(::cs_main);
+    /** [1.3.0] Il blocco marcato non valido sta su un ramo rifiutato dalle NOSTRE regole nuove (sconto corretto o limite ai riordini), non su un
+     *  ramo sbagliato per tutti? Chi lo manda e' un nodo con altre regole o un'altra storia: si rifiuta il blocco, non si punisce il nodo. */
+    /** [1.3.0] Vero con -forgetrefused: LoadBlockIndex toglie i marchi messi dalle nostre regole. Mai da solo: durante un attacco quei marchi sono la difesa. */
+    bool m_scorda_rifiuti_bb{false};
+    bool RifiutatoDaRegoleNostreBB(const CBlockIndex* pindex) const EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 
     /** Best header we've seen so far (used for getheaders queries' starting points). */
     CBlockIndex* m_best_header GUARDED_BY(::cs_main){nullptr};

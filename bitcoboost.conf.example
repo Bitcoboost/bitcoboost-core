@@ -1,0 +1,16 @@
+# BitcoBoost Core example configuration: copy it as bitcoboost.conf in the data directory.
+server=1
+txindex=1
+
+# Always set both ports: without them the node listens on 38200 / 38201 and bitcoin-cli looks for 8332.
+port=38210
+rpcport=8332
+rpcbind=127.0.0.1
+rpcallowip=127.0.0.1
+
+# Local programs can use the .cookie file in the data directory: no user or password is needed.
+
+# Project seed nodes: the node connects at once.
+addnode=seed1.bitcoboost.com:38210
+addnode=seed2.bitcoboost.com:38210
+addnode=seed3.bitcoboost.com:38210

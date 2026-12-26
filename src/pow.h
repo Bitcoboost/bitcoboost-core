@@ -16,6 +16,8 @@ class uint256;
 
 unsigned int GetNextWorkRequired(const CBlockIndex* pindexLast, const CBlockHeader *pblock, const Consensus::Params&);
 /** Bitcoboost 1.2.0: livello della discesa d'emergenza (0 = nessuna) per il blocco che segue pindexLast, dato l'orario del blocco nuovo. */
+/** [1.3.0] Blocco rifiutato solo per la correzione dello sconto: con la regola della 1.2.0 andrebbe bene. Da chiamare dopo un rifiuto. */
+bool BBSoloRegolaVecchia(const CBlockIndex* pindexLast, const CBlockHeader& block, const Consensus::Params&);
 int BBLivelloEmergenza(const CBlockIndex* pindexLast, int64_t nTimeBlocco, const Consensus::Params&);
 /** Bitcoboost 1.2.0: i nBits del blocco sono ammessi? (uguali ai richiesti, oppure un livello d'emergenza indietro) */
 bool BBNBitsAmmessi(const CBlockIndex* pindexLast, const CBlockHeader& block, const Consensus::Params&);

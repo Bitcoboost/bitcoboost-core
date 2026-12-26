@@ -41,8 +41,8 @@ extern const std::string CLIENT_NAME;
 std::string FormatFullVersion();
 std::string FormatSubVersion(const std::string& name, int nClientVersion, const std::vector<std::string>& comments);
 
-//! [BitcoBoost] versione del prodotto BitcoBoost (1.2.0 = 10200, discesa d'emergenza): e il nome con cui il nodo si presenta agli altri nodi
-static constexpr int BITCOBOOST_VERSION{10200};
+//! [BitcoBoost] versione del prodotto BitcoBoost (1.3.0 = 10300, limite ai riordini e sconto corretto): e il nome con cui il nodo si presenta agli altri nodi
+static constexpr int BITCOBOOST_VERSION{10300};
 
 std::string CopyrightHolders(const std::string& strPrefix);
 

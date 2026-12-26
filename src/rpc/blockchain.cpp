@@ -44,6 +44,8 @@
 #include <util/strencodings.h>
 #include <util/translation.h>
 #include <validation.h>
+#include <common/system.h>   // [1.3.0] GetStartupTime
+#include <util/time.h>
 #include <validationinterface.h>
 #include <versionbits.h>
 #include <warnings.h>
@@ -1235,6 +1237,13 @@ RPCHelpMan getblockchaininfo()
                 {RPCResult::Type::NUM, "pruneheight", /*optional=*/true, "height of the last block pruned, plus one (only present if pruning is enabled)"},
                 {RPCResult::Type::BOOL, "automatic_pruning", /*optional=*/true, "whether automatic pruning is enabled (only present if pruning is enabled)"},
                 {RPCResult::Type::NUM, "prune_target_size", /*optional=*/true, "the target size used by pruning (only present if automatic pruning is enabled)"},
+                {RPCResult::Type::NUM, "max_reorg_activation_height", "BitcoBoost: height from which the finalization rule applies (0 = never in this release)"},
+                {RPCResult::Type::NUM, "emergency_fix_activation_height", "BitcoBoost: height from which the corrected emergency difficulty discount applies (0 = never in this release)"},
+                {RPCResult::Type::NUM, "max_reorg_depth", "BitcoBoost: depth parameter N of the finalization rule in force at this height (0 = rule off). The effective limit is blocks - max_reorg_finalized_height, usually a few blocks more than N"},
+                {RPCResult::Type::BOOL, "max_reorg_depth_active", "BitcoBoost: whether a finalized block exists, i.e. this node is currently refusing any reorganization below max_reorg_finalized_height"},
+                {RPCResult::Type::NUM, "max_reorg_finalization_delay", "BitcoBoost: seconds a block must have been in the active chain (and the node running) before it can be finalized (0 = rule off at this height)"},
+                {RPCResult::Type::NUM, "max_reorg_finalized_height", "BitcoBoost: height of the finalized block (-1 = none yet); this node never reorganizes below it"},
+                {RPCResult::Type::NUM, "max_reorg_finalized_saved_height", "BitcoBoost: height of the finalized block last written to <datadir>/finalizzato_bb.txt together with the chain state (-1 = none); it lags max_reorg_finalized_height until the next state flush"},
                 {RPCResult::Type::STR, "warnings", "any network and blockchain warnings"},
             }},
         RPCExamples{
@@ -1273,6 +1282,24 @@ RPCHelpMan getblockchaininfo()
         }
     }
 
+    {
+        const Consensus::Params& cons_bb = chainman.GetParams().GetConsensus();   // [1.3.0]
+        // regola_bb = parametri in vigore a questa altezza; attiva_bb = la validazione sta DAVVERO rifiutando riordini, cioe' esiste un
+        // blocco finalizzato (anche nelle ore dopo un riavvio, col finalizzato ripristinato dal disco).
+        const bool regola_bb = cons_bb.nMaxReorgDepth > 0 && cons_bb.nMaxReorgDepthHeight > 0 && tip.nHeight >= cons_bb.nMaxReorgDepthHeight;
+        const CBlockIndex* fin_bb = chainman.ActiveChainstate().m_finalizzatoBB;
+        const bool attiva_bb = fin_bb != nullptr;
+        obj.pushKV("max_reorg_activation_height", cons_bb.nMaxReorgDepthHeight);
+        obj.pushKV("emergency_fix_activation_height", cons_bb.nEmergenzaCorrettaHeight);
+        obj.pushKV("max_reorg_depth", regola_bb ? cons_bb.nMaxReorgDepth : 0);
+        obj.pushKV("max_reorg_depth_active", attiva_bb);
+        obj.pushKV("max_reorg_finalization_delay", regola_bb ? cons_bb.nFinalizationDelay : 0);
+        obj.pushKV("max_reorg_finalized_height", fin_bb ? fin_bb->nHeight : -1);
+        {   // niente rilettura del file sotto cs_main; altezza dell'ultimo finalizzato scritto su disco con lo stato
+            const CBlockIndex* salvato_bb = chainman.ActiveChainstate().m_finalizzatoSalvatoBB;
+            obj.pushKV("max_reorg_finalized_saved_height", salvato_bb ? salvato_bb->nHeight : -1);
+        }
+    }
     obj.pushKV("warnings", GetWarnings(false).original);
     return obj;
 },

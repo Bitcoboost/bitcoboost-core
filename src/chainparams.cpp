@@ -42,6 +42,10 @@ void ReadSigNetArgs(const ArgsManager& args, CChainParams::SigNetOptions& option
 void ReadRegTestArgs(const ArgsManager& args, CChainParams::RegTestOptions& options)
 {
     if (auto value = args.GetBoolArg("-fastprune")) options.fastprune = *value;
+    if (auto value = args.GetIntArg("-emergencyheight")) options.emergenza_height = int(*value);   // [1.3.0]
+    if (auto value = args.GetIntArg("-emergencyfixheight")) options.emergenza_corretta_height = int(*value);   // [1.3.0]
+    if (auto value = args.GetIntArg("-maxreorgdepthheight")) options.max_reorg_depth_height = int(*value);   // [1.3.0]
+    if (auto value = args.GetIntArg("-finalizationdelay")) options.finalization_delay = *value;   // [1.3.0]
 
     for (const std::string& arg : args.GetArgs("-testactivationheight")) {
         const auto found{arg.find('@')};

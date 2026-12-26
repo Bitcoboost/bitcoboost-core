@@ -77,6 +77,10 @@ bool IsConfSupported(KeyInfo& key, std::string& error) {
         error = "conf cannot be set in the configuration file; use includeconf= if you want to include additional config files";
         return false;
     }
+    if (key.name == "forgetrefused") {   // [1.3.0] BitcoBoost: in un file varrebbe a ogni riavvio e toglierebbe la difesa durante un attacco
+        error = "forgetrefused cannot be set in the configuration file: use -forgetrefused once, from the command line, together with -reindex-chainstate (or -reindex)";
+        return false;
+    }
     if (key.name == "reindex") {
         // reindex can be set in a config file but it is strongly discouraged as this will cause the node to reindex on
         // every restart. Allow the config but throw a warning

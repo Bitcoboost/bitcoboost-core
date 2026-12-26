@@ -154,6 +154,10 @@ public:
         std::unordered_map<Consensus::DeploymentPos, VersionBitsParameters> version_bits_parameters{};
         std::unordered_map<Consensus::BuriedDeployment, int> activation_heights{};
         bool fastprune{false};
+        int emergenza_height{0};            // [1.3.0] regtest: -emergencyheight=<n> accende LWMA e discesa d'emergenza
+        int emergenza_corretta_height{0};   // [1.3.0] regtest: -emergencyfixheight=<n>
+        int max_reorg_depth_height{0};   // [1.3.0] altezza di attivazione del limite ai riordini in regtest (0 = spenta, il default: gli altri test fanno riordini profondi)
+        int64_t finalization_delay{7200};   // [1.3.0] ritardo di finalizzazione in regtest (-finalizationdelay=<s>)
     };
 
     static std::unique_ptr<const CChainParams> RegTest(const RegTestOptions& options);

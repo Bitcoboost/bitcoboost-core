@@ -83,6 +83,13 @@ static bool BBLwmaAttivo(const CBlockIndex* pindexLast, const Consensus::Params&
 
 // --- Bitcoboost 1.2.0: DISCESA D'EMERGENZA. A catena ferma la LWMA non vede blocchi e non puo' scendere: qui, in base
 // all'orario del blocco nuovo, il target raddoppia per ogni nEmergenzaAttesa trascorsa dal blocco precedente. ---
+static bool BBEmergenzaCorretta(const CBlockIndex* pindexLast, const Consensus::Params& params)   // [1.3.0]
+{
+    if (params.nEmergenzaCorrettaHeight <= 0 || pindexLast->nHeight + 1 < params.nEmergenzaCorrettaHeight) return false;
+    assert(params.nEmergenzaAttesa >= MAX_FUTURE_BLOCK_TIME);   // se no la 1.3.0 potrebbe accettare blocchi che la 1.2.0 rifiuta
+    return true;
+}
+
 int BBLivelloEmergenza(const CBlockIndex* pindexLast, int64_t nTimeBlocco, const Consensus::Params& params)
 {
     if (params.nEmergenzaHeight <= 0 || pindexLast->nHeight + 1 < params.nEmergenzaHeight) return 0;
@@ -93,7 +100,9 @@ int BBLivelloEmergenza(const CBlockIndex* pindexLast, int64_t nTimeBlocco, const
     int64_t riferimento = pindexLast->GetBlockTime();
     const CBlockIndex* p = pindexLast;
     for (int i = 1; i < 11 && p->pprev; i++) { p = p->pprev; if (p->GetBlockTime() > riferimento) riferimento = p->GetBlockTime(); }
-    const int64_t trascorso = nTimeBlocco - riferimento;
+    int64_t trascorso = nTimeBlocco - riferimento;
+    // [1.3.0] l'orario puo' stare fino a MAX_FUTURE_BLOCK_TIME nel futuro: quella parte non prova che la catena sia ferma
+    if (BBEmergenzaCorretta(pindexLast, params)) trascorso -= MAX_FUTURE_BLOCK_TIME;
     if (trascorso < params.nEmergenzaAttesa) return 0;
     int64_t livello = trascorso / params.nEmergenzaAttesa;
     if (livello > params.nEmergenzaLivelloMax) livello = params.nEmergenzaLivelloMax;
@@ -118,9 +127,19 @@ bool BBNBitsAmmessi(const CBlockIndex* pindexLast, const CBlockHeader& block, co
 {
     if (block.nBits == GetNextWorkRequired(pindexLast, &block, params)) return true;
     if (!BBLwmaAttivo(pindexLast, params)) return false;
+    // [1.3.0] niente tolleranza: un livello indietro qui sarebbero due per la 1.2.0, che rifiuterebbe il blocco
+    if (BBEmergenzaCorretta(pindexLast, params)) return false;
     const int livello = BBLivelloEmergenza(pindexLast, block.GetBlockTime(), params);
     // tolleranza di UN livello: il modello di blocco puo' essere stato preparato prima che scattasse il livello successivo
     return livello >= 1 && block.nBits == BBApplicaEmergenza(LwmaGetNextWorkRequired(pindexLast, params), livello - 1, params);
+}
+
+bool BBSoloRegolaVecchia(const CBlockIndex* pindexLast, const CBlockHeader& block, const Consensus::Params& params)
+{
+    if (!BBEmergenzaCorretta(pindexLast, params)) return false;
+    Consensus::Params vecchia{params};
+    vecchia.nEmergenzaCorrettaHeight = 0;
+    return BBNBitsAmmessi(pindexLast, block, vecchia);
 }
 
 unsigned int GetNextWorkRequired(const CBlockIndex* pindexLast, const CBlockHeader *pblock, const Consensus::Params& params)
@@ -204,6 +223,10 @@ bool PermittedDifficultyTransition(const Consensus::Params& params, int64_t heig
 {
     if (params.fPowAllowMinDifficultyBlocks) return true;
     if (params.nLwmaHeight > 0 && height >= params.nLwmaHeight) return true;
+    // [1.3.0] nel ricalcolo veloce iniziale il target (1f00ffff) per il tempo supera i 256 bit: il massimo ammesso qui sotto verrebbe
+    // piu' basso del minimo e ogni valore sarebbe rifiutato (dal blocco 144: un nodo vuoto non si sincronizzava). I valori veri li controlla
+    // comunque ContextualCheckBlockHeader, blocco per blocco; qui si perde solo un controllo preventivo.
+    if (params.nFastRetargetPeriod > 0 && height <= params.nFastRetargetUntilHeight) return true;
 
     // Bitcoboost: usa intervallo + timespan effettivi a questa altezza.
     int64_t nRetargetInterval = BBGetRetargetInterval((int)height, params);

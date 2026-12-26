@@ -130,6 +130,21 @@ struct Params {
     int64_t nEmergenzaHeight{0};
     int64_t nEmergenzaAttesa{7200};
     int64_t nEmergenzaLivelloMax{5};
+    /** [1.3.0] Da questa altezza il tempo fermo si conta togliendo MAX_FUTURE_BLOCK_TIME (un blocco datato 2 ore avanti non
+     *  ottiene piu' lo sconto) e i nBits devono essere esattamente quelli del livello: la regola e' piu' stretta della 1.2.0, mai piu'
+     *  larga (0 = spenta). */
+    int64_t nEmergenzaCorrettaHeight{0};
+    /** [1.3.0] Limite ai riordini profondi: un nodo non lascia la catena attiva per una concorrente che si biforca SOTTO il suo
+     *  blocco finalizzato (antenato della punta a profondita' >= nMaxReorgDepth, in catena da >= nFinalizationDelay), quando la punta ha
+     *  altezza >= nMaxReorgDepthHeight. Il limite effettivo e' quindi di qualche blocco oltre nMaxReorgDepth
+     *  (nMaxReorgDepth 0 o nMaxReorgDepthHeight 0 = regola spenta). Stessa famiglia della «rolling checkpoint» di Bitcoin Cash. */
+    int nMaxReorgDepth{0};
+    int64_t nMaxReorgDepthHeight{0};
+    /** [1.3.0] Ritardo di finalizzazione in secondi (come -finalizationdelay di Bitcoin ABC, ma misurato dal COLLEGAMENTO alla
+     *  catena attiva, non dall'arrivo dell'intestazione): il blocco a profondita' nMaxReorgDepth diventa «finalizzato» solo se e' in catena
+     *  da almeno nFinalizationDelay secondi e il nodo e' acceso da altrettanto; se e' troppo giovane si prova il precedente. Sotto il
+     *  finalizzato non si riordina mai. 0 = finalizzazione immediata (solo per i test). */
+    int64_t nFinalizationDelay{7200};
     std::chrono::seconds PowTargetSpacing() const
     {
         return std::chrono::seconds{nPowTargetSpacing};

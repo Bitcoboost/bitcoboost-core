@@ -499,6 +499,7 @@ void SetupServerArgs(ArgsManager& argsman)
             "Warning: Reverting this setting requires re-downloading the entire blockchain. "
             "(default: 0 = disable pruning blocks, 1 = allow manual pruning via RPC, >=%u = automatically prune block files to stay under the specified target size in MiB)", MIN_DISK_SPACE_FOR_BLOCK_FILES / 1024 / 1024), ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
     argsman.AddArg("-reindex", "If enabled, wipe chain state and block index, and rebuild them from blk*.dat files on disk. Also wipe and rebuild other optional indexes that are active. If an assumeutxo snapshot was loaded, its chainstate will be wiped as well. The snapshot can then be reloaded via RPC.", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
+    argsman.AddArg("-forgetrefused", "BitcoBoost: at startup, forget the branches this node refused under the finalization or emergency discount rules. Use once, together with -reindex-chainstate, only to recover a node that is stuck on the wrong side of a split. Never use it during an attack (default: 0)", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
     argsman.AddArg("-reindex-chainstate", "If enabled, wipe chain state, and rebuild it from blk*.dat files on disk. If an assumeutxo snapshot was loaded, its chainstate will be wiped as well. The snapshot can then be reloaded via RPC.", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
     argsman.AddArg("-settings=<file>", strprintf("Specify path to dynamic settings data file. Can be disabled with -nosettings. File is written at runtime and not meant to be edited by users (use %s instead for custom settings). Relative paths will be prefixed by datadir location. (default: %s)", BITCOIN_CONF_FILENAME, BITCOIN_SETTINGS_FILENAME), ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
 #if HAVE_SYSTEM
@@ -979,6 +980,16 @@ bool AppInitParameterInteraction(const ArgsManager& args)
     size_t nUserBind = args.GetArgs("-bind").size() + args.GetArgs("-whitebind").size();
     if (nUserBind != 0 && !args.GetBoolArg("-listen", DEFAULT_LISTEN)) {
         return InitError(Untranslated("Cannot set -bind or -whitebind together with -listen=0"));
+    }
+
+    // [1.3.0] -forgetrefused SOLO da riga di comando. GetPersistentSetting legge settings.json e il file di configurazione (con sezioni
+    // e includeconf), non la riga di comando: settings.json non passa da IsConfSupported e varrebbe a ogni riavvio
+    if (!args.GetPersistentSetting("forgetrefused").isNull()) {
+        return InitError(Untranslated("forgetrefused cannot be set in settings.json or in the configuration file: remove it from there and use -forgetrefused once, from the command line, together with -reindex-chainstate (or -reindex)."));
+    }
+    // [1.3.0] -forgetrefused solo insieme a una ricostruzione, nello stesso avvio: lasciata nella configurazione cancellerebbe la difesa a ogni riavvio
+    if (args.GetBoolArg("-forgetrefused", false) && !args.GetBoolArg("-reindex-chainstate", false) && !args.GetBoolArg("-reindex", false)) {
+        return InitError(Untranslated("-forgetrefused works only together with -reindex-chainstate (or -reindex) in the same start. Use it once from the command line and do not leave it in the configuration file."));
     }
 
     // if listen=0, then disallow listenonion=1
@@ -1516,6 +1527,8 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
 
         node.chainman = std::make_unique<ChainstateManager>(*Assert(node.shutdown), chainman_opts, blockman_opts);
         ChainstateManager& chainman = *node.chainman;
+        chainman.m_scorda_rifiuti_bb = args.GetBoolArg("-forgetrefused", false);   // [1.3.0] (solo con -reindex-chainstate o -reindex: controllato in AppInitParameterInteraction)
+        if (chainman.m_scorda_rifiuti_bb) LogPrintf("WARNING: -forgetrefused is active: the branches refused by the BitcoBoost rules are forgotten in this start. Remove the option before the next restart.\n");
 
         // This is defined and set here instead of inline in validation.h to avoid a hard
         // dependency between validation and index/base, since the latter is not in

@@ -3009,6 +3009,20 @@ void PeerManagerImpl::ProcessHeadersMessage(CNode& pfrom, Peer& peer,
     BlockValidationState state;
     if (!m_chainman.ProcessNewBlockHeaders(headers, /*min_pow_checked=*/true, state, &pindexLast)) {
         if (state.IsInvalid()) {
+            if (state.GetResult() == BlockValidationResult::BLOCK_RECENT_CONSENSUS_CHANGE) {
+                // [1.3.0] Ramo rifiutato dalle regole nuove: gli annunci «senza padre» di questo vicino sono spiegati, non sono un abuso.
+                // Senza azzerare il contatore verrebbe staccato dopo 50 blocchi e un nodo non aggiornato non rientrerebbe piu'.
+                peer.m_num_unconnecting_headers_msgs = 0;
+                // In scaricamento iniziale non ha niente da darci oltre questo punto: se lo abbiamo chiamato noi lo lasciamo, senza punirlo.
+                if (m_chainman.IsInitialBlockDownload() && !pfrom.IsInboundConn() && !pfrom.IsManualConn()) {
+                    static std::atomic<int64_t> ultima_riga{0};
+                    if (const int64_t adesso{GetTime()}; adesso < ultima_riga || adesso >= ultima_riga + 60) {
+                        ultima_riga = adesso;
+                        LogPrintf("BB-OLD-RULE: during initial sync peer=%d follows a branch refused by the new rules: looking for another peer\n", pfrom.GetId());
+                    }
+                    pfrom.fDisconnect = true;
+                }
+            }
             MaybePunishNodeForBlock(pfrom.GetId(), state, via_compact_block, "invalid header received");
             return;
         }

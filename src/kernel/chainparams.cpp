@@ -108,6 +108,10 @@ public:
         consensus.nEmergenzaHeight = 28800;   // 1.2.0 discesa d'emergenza: altezza di attivazione (0 = spenta)
         consensus.nEmergenzaAttesa = 7200;
         consensus.nEmergenzaLivelloMax = 5;
+        consensus.nEmergenzaCorrettaHeight = 0;   // [1.3.0] 0 = SPENTA sulla rete principale finche' non si decide l'altezza
+        consensus.nMaxReorgDepth = 10;        // [1.3.0] limite ai riordini, 10 blocchi
+        consensus.nMaxReorgDepthHeight = 0;   // 0 = SPENTA sulla rete principale finche' non si decide l'altezza di attivazione
+        consensus.nFinalizationDelay = 7200;  // 2 ore, come Bitcoin ABC (>> tempo di propagazione e validazione di un blocco)
 
         // BIP9 deployments
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].bit = 28;
@@ -121,7 +125,9 @@ public:
         consensus.vDeployments[Consensus::DEPLOYMENT_TAPROOT].nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;
         consensus.vDeployments[Consensus::DEPLOYMENT_TAPROOT].min_activation_height = 0;
 
-        consensus.nMinimumChainWork = uint256();
+        // [1.3.0] lavoro della catena al blocco 33.760 (ultimo punto di controllo), letto dal nodo vivo il 20/12/2026: un nodo nuovo
+        // non considera «sincronizzata» una catena con meno lavoro di questo (prima era 0: qualunque catena andava bene)
+        consensus.nMinimumChainWork = uint256S("0x00000000000000000000000000000000000000000000000000232f3b6648eb85");
         consensus.defaultAssumeValid = uint256();
 
         // Bitcoboost: magic bytes nuovi per la mainnet di lancio.
@@ -223,7 +229,12 @@ public:
         vSeeds.emplace_back("seed1.bitcoboost.com");
         vSeeds.emplace_back("seed2.bitcoboost.com");
         vSeeds.emplace_back("seed3.bitcoboost.com");
-        vFixedSeeds.clear();
+        // [1.3.0] the same three nodes, used when DNS does not answer (BIP155: network, length, address, port)
+        vFixedSeeds = std::vector<uint8_t>{
+            0x01, 0x04, 0x33, 0x4b, 0x46, 0x74, 0x95, 0x42,   // seed1.bitcoboost.com
+            0x01, 0x04, 0x39, 0x80, 0xc2, 0x1a, 0x95, 0x42,   // seed2.bitcoboost.com
+            0x01, 0x04, 0xbb, 0x7c, 0xa6, 0xcc, 0x95, 0x42,   // seed3.bitcoboost.com
+        };
 
         // Address prefixes (mantenuti dalla chain precedente per coerenza identita)
         base58Prefixes[PUBKEY_ADDRESS] = std::vector<unsigned char>(1, 25);   // 'B'
@@ -351,6 +362,12 @@ public:
                 {26300, uint256S("000000000210d55f9b6641df2ac2435825cc2c0099091fc49f8f322739589fbf")},
                 {26440, uint256S("000000000044c3f0d4205438115abc332718a0c7cd79eafbc32d83812b4d763b")},
                 {27560, uint256S("000000000690ad9f77bba63f534b4d4d4b8f0a3692b79ae41e70ba9fa2384159")},
+                {28600, uint256S("0000000000d1f03f64f45ad4e449f862d291fe17d367f8f67b841d35c1cec790")},
+                {29620, uint256S("0000000000935d84b2d2f00eed103904a348d9cf493eec161c376c8786a800e5")},
+                {30640, uint256S("000000000052b5d81e6b9888de12ac7eda0158f8efeda5710f79e7258f6abedc")},
+                {31640, uint256S("0000000000577c23e1230a25738e1a2f7c1ef87d2de378fbf5c60548b51eca8c")},
+                {32640, uint256S("00000000006bf575e7e52f0188003091f7b9505fffc9d026ba6fc738308a4c77")},
+                {33760, uint256S("0000000000a48860a5da8cf44829d444892bc101fde1ba3259e179772920a864")},
             }
         };
 
@@ -378,19 +395,18 @@ public:
         consensus.signet_blocks = false;
         consensus.signet_challenge.clear();
         consensus.nSubsidyHalvingInterval = 210000;
-        consensus.script_flag_exceptions.emplace( // BIP16 exception
-            uint256S("0x00000000dd30457c001f4095d208cc1296b0eed002427aa599874af7a432b105"), SCRIPT_VERIFY_NONE);
-        consensus.BIP34Height = 21111;
-        consensus.BIP34Hash = uint256S("0x0000000023b3a96d3484e5abb3755c413e7d41500f8e2a5c3f0dd01299cd8ef8");
-        consensus.BIP65Height = 581885; // 00000000007f6655f22f98e72ed80d8b06dc761d5da09df0fa1dc4be4f861eb6
-        consensus.BIP66Height = 330776; // 000000002104c8c45e99a8853285a3b592602a3ccde2b832481da85e9e4ba182
-        consensus.CSVHeight = 770112; // 00000000025e930139bac5c6c31a403776da130831ab85be56578f3fa75369bb
-        consensus.SegwitHeight = 834624; // 00000000002b980fcd729daaa248fd9316a5200e9b367f4ff2c42453e84201ca
-        consensus.MinBIP9WarningHeight = 836640; // segwit activation height + miner confirmation window
+        consensus.script_flag_exceptions.clear();   // [1.3.0] rete di prova con le regole della rete vera
+        consensus.BIP34Height = 17;
+        consensus.BIP34Hash = uint256();
+        consensus.BIP65Height = 1;
+        consensus.BIP66Height = 1;
+        consensus.CSVHeight = 1;
+        consensus.SegwitHeight = 0;
+        consensus.MinBIP9WarningHeight = 0;
         consensus.powLimit = uint256S("7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
         consensus.nPowTargetTimespan = 14 * 24 * 60 * 60; // two weeks
         consensus.nPowTargetSpacing = 10 * 60;
-        consensus.fPowAllowMinDifficultyBlocks = true;
+        consensus.fPowAllowMinDifficultyBlocks = false;
         consensus.fPowNoRetargeting = false;
         consensus.nRuleChangeActivationThreshold = 1512; // 75% for testchains
         consensus.nMinerConfirmationWindow = 2016; // nPowTargetTimespan / nPowTargetSpacing
@@ -401,32 +417,38 @@ public:
 
         // Deployment of Taproot (BIPs 340-342)
         consensus.vDeployments[Consensus::DEPLOYMENT_TAPROOT].bit = 2;
-        consensus.vDeployments[Consensus::DEPLOYMENT_TAPROOT].nStartTime = 1619222400; // April 24th, 2021
-        consensus.vDeployments[Consensus::DEPLOYMENT_TAPROOT].nTimeout = 1628640000; // August 11th, 2021
+        consensus.vDeployments[Consensus::DEPLOYMENT_TAPROOT].nStartTime = Consensus::BIP9Deployment::ALWAYS_ACTIVE;
+        consensus.vDeployments[Consensus::DEPLOYMENT_TAPROOT].nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;
         consensus.vDeployments[Consensus::DEPLOYMENT_TAPROOT].min_activation_height = 0; // No activation delay
 
+        consensus.nMaxReorgDepth = 10;        // [1.3.0] limite ai riordini anche in testnet
+        consensus.nMaxReorgDepthHeight = 300;
+        consensus.nLwmaHeight = 1;
+        consensus.nLwmaWindow = 90;
+        consensus.nEmergenzaHeight = 100;
+        consensus.nEmergenzaAttesa = 7200;
+        consensus.nEmergenzaLivelloMax = 5;
+        consensus.nEmergenzaCorrettaHeight = 300;
+        consensus.nFinalizationDelay = 7200;
         consensus.nMinimumChainWork = uint256();
 	consensus.defaultAssumeValid = uint256();
 
-        pchMessageStart[0] = 0x0b;
-        pchMessageStart[1] = 0x11;
-        pchMessageStart[2] = 0x09;
-        pchMessageStart[3] = 0x07;
-        nDefaultPort = 38210;
+        pchMessageStart[0] = 0xBB;   // prima era il codice della rete di prova di Bitcoin
+        pchMessageStart[1] = 0x13;
+        pchMessageStart[2] = 0x7E;
+        pchMessageStart[3] = 0x57;
+        nDefaultPort = 38310;   // 38210 e' la rete vera
         nPruneAfterHeight = 1000;
         m_assumed_blockchain_size = 42;
         m_assumed_chain_state_size = 3;
 
 // ===== Bitcoboost TESTNET genesis =====
 // ===== Bitcoboost TESTNET genesis =====
-genesis = CreateGenesisBlock(1758070800, 0, 0x207fffff, 1, 50 * COIN);
+genesis = CreateGenesisBlock(1797724800, 0, 0x207fffff, 1, 50 * COIN);   // [1.3.0] catena di prova nuova
 consensus.hashGenesisBlock = genesis.GetHash();
-        // ASSERT DISABLED: /* assert(disabled) */
-// ASSERT DISABLED: /* assert(disabled) */
 
         vFixedSeeds.clear();
         vSeeds.clear();
-        vSeeds.emplace_back("testnet-seed.bitcoboost.example");
         // nodes with support for servicebits filtering should be at the top
         // BB: disabled seed: emplace_back("testnet-seed.bitcoin.jonasschnelli.ch.");
         // BB: disabled seed: emplace_back("seed.tbtc.petertodd.net.");
@@ -441,31 +463,23 @@ consensus.hashGenesisBlock = genesis.GetHash();
 
         bech32_hrp = "tb";
 
-        vFixedSeeds = std::vector<uint8_t>(std::begin(chainparams_seed_test), std::end(chainparams_seed_test));
+        vFixedSeeds.clear();   // erano nodi di Bitcoin
 
         fDefaultConsistencyChecks = false;
         m_is_mockable_chain = false;
 
         checkpointData = {
             {
-                {546, uint256S("000000002a936ca763904c3c35fce2f3556c559c0214345d31b1bcebf76acb70")},
+                {0, consensus.hashGenesisBlock},
             }
         };
 
-        m_assumeutxo_data = {
-            {
-                .height = 2'500'000,
-                .hash_serialized = AssumeutxoHash{uint256S("0xf841584909f68e47897952345234e37fcd9128cd818f41ee6c3ca68db8071be7")},
-                .nChainTx = 66484552,
-                .blockhash = uint256S("0x0000000000000093bcb68c03a9a168ae252572d348a2eaeba2cdf9231d73206f")
-            }
-        };
+        m_assumeutxo_data = {};
 
         chainTxData = ChainTxData{
-            // Data from RPC: getchaintxstats 4096 000000000001323071f38f21ea5aae529ece491eadaccce506a59bcc2d968917
-            .nTime    = 1703579240,
-            .nTxCount = 67845391,
-            .dTxRate  = 1.464436832560951,
+            .nTime    = 0,
+            .nTxCount = 0,
+            .dTxRate  = 0,
         };
     }
 };
@@ -650,6 +664,16 @@ public:
         nPruneAfterHeight = opts.fastprune ? 100 : 1000;
         m_assumed_blockchain_size = 0;
         m_assumed_chain_state_size = 0;
+
+        if (opts.emergenza_height > 0) {   // [1.3.0] banco: LWMA e discesa d'emergenza come sulla rete vera
+            consensus.fPowAllowMinDifficultyBlocks = false;
+            consensus.nLwmaHeight = opts.emergenza_height;
+            consensus.nEmergenzaHeight = opts.emergenza_height;
+            consensus.nEmergenzaCorrettaHeight = opts.emergenza_corretta_height;
+        }
+        consensus.nMaxReorgDepth = 10;
+        consensus.nMaxReorgDepthHeight = opts.max_reorg_depth_height;   // regtest: 0 = spenta (default), -maxreorgdepthheight=1 = attiva da subito
+        consensus.nFinalizationDelay = opts.finalization_delay;         // regtest: -finalizationdelay=<s> (default 7200; 0 = subito)
 
         for (const auto& [dep, height] : opts.activation_heights) {
             switch (dep) {

@@ -62,6 +62,7 @@
 #include <util/signalinterrupt.h>
 #include <util/strencodings.h>
 #include <util/time.h>
+#include <fstream>   // [1.3.0] finalizzato_bb.txt
 #include <util/trace.h>
 #include <util/translation.h>
 #include <validationinterface.h>
@@ -1845,10 +1846,122 @@ void Chainstate::CheckForkWarningConditions()
     }
 }
 
+// [1.3.0] Il finalizzato sopravvive al riavvio. Senza, per nFinalizationDelay secondi dopo l'accensione il nodo accetterebbe
+// qualunque riordino (finestra «fail-open», Bitcoin ABC la accetta). Si salva l'hash in
+// <datadir>/finalizzato_bb.txt (file temporaneo + rinomina) e all'avvio si ripristina se il blocco e' ancora in catena attiva, altrimenti
+// il suo antenato comune con la punta (caso: invalidateblock a mano prima dello spegnimento). Il blocco salvato era stato finalizzato da
+// acceso, cioe' vecchio e non contestato: ripristinarlo non crea trappole nuove.
+// Ora per l'eta' dei blocchi: parte dall'ora di sistema e poi avanza con l'orologio monotono. Un orologio corretto in avanti o un portatile che si
+// risveglia non devono far passare per vecchi blocchi che nessuno ha avuto il tempo di contestare. Nelle prove vale l'ora comandata.
+// Limite noto: su Windows l'orologio monotono conta di solito anche la sospensione.
+static const SteadyClock::time_point g_partenza_bb{SteadyClock::now()};   // fissati insieme all'avvio del programma, come GetStartupTime
+static const int64_t g_ora_avvio_bb{GetTime()};
+static int64_t OraStabileBB()
+{
+    if (GetMockTime().count() != 0) return GetTime();
+    return g_ora_avvio_bb + std::chrono::duration_cast<std::chrono::seconds>(SteadyClock::now() - g_partenza_bb).count();
+}
+
+static fs::path PercorsoFinalizzatoBB(const fs::path& datadir) { return datadir / "finalizzato_bb.txt"; }
+
+void Chainstate::SalvaFinalizzatoBB()
+{
+    AssertLockHeld(cs_main);
+    const Consensus::Params& cons = m_chainman.GetConsensus();
+    if (cons.nMaxReorgDepth <= 0 || cons.nMaxReorgDepthHeight <= 0 || !m_chain.Tip()) return;
+    const fs::path p = PercorsoFinalizzatoBB(m_chainman.m_options.datadir);
+    fs::path tmp{p}; tmp += ".tmp";
+    // scrittura durevole come per gli altri file di Core: fsync del file temporaneo, rinomina atomica, fsync della cartella
+    FILE* f = fsbridge::fopen(tmp, "wb");
+    if (!f) { LogPrintf("WARNING: cannot write %s (the finalized block is kept in memory only)\n", fs::PathToString(tmp)); return; }
+    std::string riga = strprintf("%s %d\n", m_finalizzatoBB ? m_finalizzatoBB->GetBlockHash().GetHex() : uint256{}.GetHex(), m_finalizzatoBB ? m_finalizzatoBB->nHeight : -1);
+    // Da quanti secondi ogni blocco sopra il finalizzato e' in catena A NODO ACCESO. Bastano i piu' alti: 500 blocchi coprono il ritardo con largo margine.
+    const int64_t adesso = OraStabileBB();
+    int n = 0;
+    for (const CBlockIndex* b = m_chain.Tip(); b && b != m_finalizzatoBB && n < 500; b = b->pprev, n++) {
+        const int64_t da = b->nTimeConnectedBB ? b->nTimeConnectedBB : g_ora_avvio_bb;
+        riga += strprintf("%s %d\n", b->GetBlockHash().GetHex(), std::max<int64_t>(0, adesso - da));
+    }
+    const bool scritto = fwrite(riga.data(), 1, riga.size(), f) == riga.size() && FileCommit(f);
+    fclose(f);
+    if (!scritto || !RenameOver(tmp, p)) { LogPrintf("WARNING: cannot save %s (the finalized block is kept in memory only)\n", fs::PathToString(p)); return; }
+    DirectoryCommit(m_chainman.m_options.datadir);
+    m_finalizzatoSalvatoBB = m_finalizzatoBB;
+}
+
+void Chainstate::RipristinaFinalizzatoBB()
+{
+    AssertLockHeld(cs_main);
+    const Consensus::Params& cons = m_chainman.GetConsensus();
+    if (cons.nMaxReorgDepth <= 0 || cons.nMaxReorgDepthHeight <= 0 || !m_chain.Tip()) return;
+    const fs::path p = PercorsoFinalizzatoBB(m_chainman.m_options.datadir);
+    if (!fs::exists(p)) return;   // nessun finalizzato salvato: normale al primo avvio con la regola
+    std::ifstream f(p);
+    std::string hex; int altezza_salvata{-1};
+    if (f) f >> hex >> altezza_salvata;
+    if (!f || hex.size() != 64 || !IsHex(hex)) {
+        LogPrintf("WARNING: %s exists but cannot be read: no finalized block restored (protection starts again after %d s)\n", fs::PathToString(p), (int)cons.nFinalizationDelay);
+        return;
+    }
+    // Le eta': un blocco ancora in catena riprende dall'eta' che aveva. Il tempo a nodo spento non conta: nessuno poteva contestarlo.
+    if (m_chain.Tip()->nHeight >= cons.nMaxReorgDepthHeight) {
+        std::string h; int64_t eta; int ripresi = 0;
+        while (ripresi < 500 && f >> h >> eta) {
+            if (h.size() != 64 || !IsHex(h) || eta < 0) break;
+            CBlockIndex* b = m_blockman.LookupBlockIndex(uint256S(h));
+            if (!b || !m_chain.Contains(b)) continue;
+            b->nTimeConnectedBB = std::max<int64_t>(1, OraStabileBB() - eta);
+            m_altezzaEtaBB = std::min(m_altezzaEtaBB, b->nHeight);
+            ripresi++;
+        }
+        if (ripresi) LogPrintf("Time in chain restored from disk for %d blocks (from height %d)\n", ripresi, m_altezzaEtaBB);
+    }
+    if (altezza_salvata < 0) return;   // al salvataggio non c'era ancora nessun finalizzato
+    const CBlockIndex* pindex = m_blockman.LookupBlockIndex(uint256S(hex));
+    if (!pindex) { LogPrintf("Saved finalized block %s (height %d) is unknown: ignored\n", hex, altezza_salvata); return; }
+    if (!m_chain.Contains(pindex)) pindex = m_chain.FindFork(pindex);   // non piu' in catena attiva: l'antenato comune con la punta
+    if (!pindex || m_chain.Tip()->nHeight < cons.nMaxReorgDepthHeight) return;   // conta che la regola sia attiva alla PUNTA: il finalizzato puo' stare sotto H, come lo mette AggiornaFinalizzatoBB
+    m_finalizzatoBB = pindex;
+    if (pindex->GetBlockHash() == uint256S(hex)) m_finalizzatoSalvatoBB = pindex;   // il file dice proprio questo
+    LogPrintf("Finalized block restored from disk: %s (height %d)\n", pindex->GetBlockHash().ToString(), pindex->nHeight);
+}
+
+// [1.3.0] Ritardo di finalizzazione (schema di Bitcoin ABC 0.18.6+, FindBlockToFinalize): candidato = antenato della nuova punta
+// a profondita' nMaxReorgDepth; se e' in catena attiva da meno di nFinalizationDelay secondi si prova il precedente, e cosi' via fino al
+// finalizzato attuale. Nei primi nFinalizationDelay secondi dopo l'avvio si guardano solo i blocchi con l'eta' ripresa dal disco: gli altri
+// hanno ora di collegamento 0 (= vecchi) e senza questa attesa un nodo appena riacceso finalizzerebbe subito la propria punta (vale il
+// finalizzato ripristinato dal disco, se c'e'). Un attaccante non puo' far finalizzare un blocco con un ramo piu' profondo di
+// nMaxReorgDepth: i suoi blocchi sono «giovani» per D secondi, e l'eta' parte dal collegamento, non dall'annuncio dell'intestazione.
+void Chainstate::AggiornaFinalizzatoBB(const CBlockIndex* pindexNew)
+{
+    AssertLockHeld(cs_main);
+    const Consensus::Params& cons = m_chainman.GetConsensus();
+    if (!pindexNew || cons.nMaxReorgDepth <= 0 || cons.nMaxReorgDepthHeight <= 0 || pindexNew->nHeight < cons.nMaxReorgDepthHeight) return;
+    const int64_t now = OraStabileBB();
+    const bool appena_acceso = now < g_ora_avvio_bb + cons.nFinalizationDelay;
+    const CBlockIndex* pindex = pindexNew->GetAncestor(pindexNew->nHeight - cons.nMaxReorgDepth);
+    while (pindex && pindex != m_finalizzatoBB) {
+        // appena acceso contano solo i blocchi di cui si conosce l'eta'. Ora 0 = dal disco senza eta': sotto m_altezzaEtaBB non ce ne sono altri da
+        // guardare; sopra (file piu' vecchio della catena: spegnimento brusco, ritorno temporaneo alla 1.2.0) il blocco puo' essere giovane e si salta
+        if (appena_acceso && pindex->nHeight < m_altezzaEtaBB) return;
+        if (appena_acceso && pindex->nTimeConnectedBB == 0) { pindex = pindex->pprev; continue; }
+        if (now >= pindex->nTimeConnectedBB + cons.nFinalizationDelay) {   // 0 = dal disco = vecchio
+            if (!m_finalizzatoBB || pindex->nHeight > m_finalizzatoBB->nHeight) {
+                LogPrint(BCLog::VALIDATION, "Finalized block: %s (height %d)\n", pindex->GetBlockHash().ToString(), pindex->nHeight);
+                m_finalizzatoBB = pindex;   // su disco va con lo stato della catena (FlushStateToDisk), mai prima
+            }
+            return;
+        }
+        pindex = pindex->pprev;
+    }
+}
+
 // Called both upon regular invalid block discovery *and* InvalidateBlock
 void Chainstate::InvalidChainFound(CBlockIndex* pindexNew)
 {
     AssertLockHeld(cs_main);
+    // [1.3.0] se il blocco invalidato e' il finalizzato o un suo antenato, il punto finalizzato arretra sotto di lui (come ABC)
+    if (m_finalizzatoBB && m_finalizzatoBB->GetAncestor(pindexNew->nHeight) == pindexNew) { m_finalizzatoBB = pindexNew->pprev; }   // su disco con lo stato
     if (!m_chainman.m_best_invalid || pindexNew->nChainWork > m_chainman.m_best_invalid->nChainWork) {
         m_chainman.m_best_invalid = pindexNew;
     }
@@ -1874,6 +1987,7 @@ void Chainstate::InvalidBlockFound(CBlockIndex* pindex, const BlockValidationSta
     AssertLockHeld(cs_main);
     if (state.GetResult() != BlockValidationResult::BLOCK_MUTATED) {
         pindex->nStatus |= BLOCK_FAILED_VALID;
+        if (state.GetResult() == BlockValidationResult::BLOCK_RECENT_CONSENSUS_CHANGE) pindex->nStatus |= BLOCK_RIFIUTATO_BB;   // [1.3.0]
         m_chainman.m_failed_blocks.insert(pindex);
         m_blockman.m_dirty_blockindex.insert(pindex);
         setBlockIndexCandidates.erase(pindex);
@@ -2258,6 +2372,16 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
             return FatalError(m_chainman.GetNotifications(), state, "Corrupt block found indicating potential hardware failure; shutting down");
         }
         return error("%s: Consensus::CheckBlock: %s", __func__, state.ToString());
+    }
+
+    // [1.3.0] La regola dello sconto si ricontrolla qui: un blocco puo' essere entrato nell'indice quando il programma era la 1.2.0
+    // (ramo laterale gia' noto, -reindex-chainstate), e da li' non ripassa da ContextualCheckBlockHeader.
+    {
+        const Consensus::Params& cons = params.GetConsensus();
+        if (pindex->pprev && cons.nEmergenzaCorrettaHeight > 0 && pindex->nHeight >= cons.nEmergenzaCorrettaHeight && !BBNBitsAmmessi(pindex->pprev, block, cons)) {
+            LogPrintf("BB-OLD-RULE: block %s (height %d), already on disk, breaks the corrected emergency discount rule: not connected\n", block_hash.ToString(), pindex->nHeight);
+            return state.Invalid(BlockValidationResult::BLOCK_RECENT_CONSENSUS_CHANGE, "bad-diffbits", "emergency discount only valid under 1.2.0 rules");
+        }
     }
 
     // verify that the view's current state corresponds to the previous block
@@ -2701,8 +2825,12 @@ bool Chainstate::FlushStateToDisk(
         bool fPeriodicWrite = mode == FlushStateMode::PERIODIC && nNow > m_last_write + DATABASE_WRITE_INTERVAL;
         // It's been very long since we flushed the cache. Do this infrequently, to optimize cache usage.
         bool fPeriodicFlush = mode == FlushStateMode::PERIODIC && nNow > m_last_flush + DATABASE_FLUSH_INTERVAL;
+        // [1.3.0] il finalizzato va su disco solo con lo scarico completo, che di norma e' ogni 24 ore: dopo uno spegnimento brusco la
+        // protezione tornerebbe indietro di un giorno. Si scarica quando avanza di almeno 3 blocchi, non piu' di una volta al minuto.
+        bool fFinalizzatoIndietro = mode == FlushStateMode::PERIODIC && m_finalizzatoBB && nNow > m_last_flush + std::chrono::minutes{1} &&
+                                    (!m_finalizzatoSalvatoBB || m_finalizzatoBB->nHeight >= m_finalizzatoSalvatoBB->nHeight + 3);
         // Combine all conditions that result in a full cache flush.
-        fDoFullFlush = (mode == FlushStateMode::ALWAYS) || fCacheLarge || fCacheCritical || fPeriodicFlush || fFlushForPrune;
+        fDoFullFlush = fFinalizzatoIndietro || (mode == FlushStateMode::ALWAYS) || fCacheLarge || fCacheCritical || fPeriodicFlush || fFlushForPrune;
         // Write blocks and block index to disk.
         if (fDoFullFlush || fPeriodicWrite) {
             // Ensure we can write block index
@@ -2763,6 +2891,8 @@ bool Chainstate::FlushStateToDisk(
         }
     }
     if (full_flush_completed) {
+        // [1.3.0] il finalizzato si scrive su disco SOLO qui, a stato della catena scritto: mai piu' avanti di lei dopo un crash
+        SalvaFinalizzatoBB();   // a ogni scarico: anche le eta' dei blocchi vanno aggiornate
         // Update best block in wallet (so we can detect restored wallets).
         GetMainSignals().ChainStateFlushed(this->GetRole(), m_chain.GetLocator());
     }
@@ -2927,6 +3057,7 @@ bool Chainstate::DisconnectTip(BlockValidationState& state, DisconnectedBlockTra
     }
 
     m_chain.SetTip(*pindexDelete->pprev);
+    if (m_finalizzatoBB == pindexDelete) { m_finalizzatoBB = pindexDelete->pprev; }   // [1.3.0] il finalizzato arretra con la punta (invalidateblock)
 
     UpdateTip(pindexDelete->pprev);
     // Let wallets know transactions went from 1-confirmed to
@@ -3055,6 +3186,8 @@ bool Chainstate::ConnectTip(BlockValidationState& state, CBlockIndex* pindexNew,
     }
     // Update m_chain & related variables.
     m_chain.SetTip(*pindexNew);
+    pindexNew->nTimeConnectedBB = OraStabileBB();   // [1.3.0] da ora questo blocco e' in catena attiva (ritardo di finalizzazione)
+    AggiornaFinalizzatoBB(pindexNew);   // [1.3.0] ritardo di finalizzazione
     UpdateTip(pindexNew);
 
     const auto time_6{SteadyClock::now()};
@@ -3169,6 +3302,39 @@ bool Chainstate::ActivateBestChainStep(BlockValidationState& state, CBlockIndex*
 
     const CBlockIndex* pindexOldTip = m_chain.Tip();
     const CBlockIndex* pindexFork = m_chain.FindFork(pindexMostWork);
+
+    // [1.3.0] Limite ai riordini profondi (BitcoBoost). Se la catena concorrente si biforca sotto il blocco finalizzato
+    // (m_finalizzatoBB, vedi AggiornaFinalizzatoBB), NON si abbandona la catena attiva: il primo blocco del ramo
+    // concorrente viene marcato non valido (come fa InvalidateBlock), cosi' FindMostWorkChain non lo ripropone, e si resta dove si e'.
+    // Il ramo rifiutato resta nell'indice. Per passarci DI PROPOSITO con la regola attiva: invalidateblock sul primo blocco del proprio
+    // ramo (la punta scende al punto di biforcazione e il finalizzato arretra con lei), poi reconsiderblock sull'altro ramo.
+    // RITARDO DI FINALIZZAZIONE (schema di Bitcoin ABC 0.18.6+): il confronto non e' «N blocchi sotto la
+    // punta» ma «biforcazione sotto m_finalizzatoBB», che AggiornaFinalizzatoBB sposta solo su blocchi in catena attiva da almeno
+    // nFinalizationDelay secondi, e mai nei primi nFinalizationDelay secondi dopo l'avvio (vale il finalizzato ripristinato dal disco). Cosi' un nodo rimasto indietro o
+    // appena riacceso che riceve per primo un ramo corto dell'attaccante NON lo finalizza e puo' ancora passare alla catena onesta; e
+    // durante la sincronizzazione iniziale non c'e' nulla di finalizzato (nessuna esenzione IBD a parte: era un fail-open).
+    if (m_finalizzatoBB && pindexOldTip && pindexFork && pindexMostWork != pindexOldTip && pindexFork->nHeight < m_finalizzatoBB->nHeight) {
+        const Consensus::Params& cons = m_chainman.GetConsensus();
+        CBlockIndex* pindexRamo = pindexMostWork;
+        while (pindexRamo->pprev && pindexRamo->pprev != pindexFork) pindexRamo = pindexRamo->pprev;
+        LogPrintf("DEEP REORG REFUSED: competing chain %s (height %d) forks at block %d, %d blocks below the active tip %s "
+                  "(height %d), under the finalized block %d (limit %d blocks, delay %d s). Staying on the active chain; first block of that branch marked invalid: %s\n",
+                  pindexMostWork->GetBlockHash().ToString(), pindexMostWork->nHeight, pindexFork->nHeight, pindexOldTip->nHeight - pindexFork->nHeight,
+                  pindexOldTip->GetBlockHash().ToString(), pindexOldTip->nHeight, m_finalizzatoBB->nHeight, cons.nMaxReorgDepth,
+                  (int)cons.nFinalizationDelay, pindexRamo->GetBlockHash().ToString());
+        pindexRamo->nStatus |= BLOCK_FAILED_VALID | BLOCK_RIFIUTATO_BB;
+        m_blockman.m_dirty_blockindex.insert(pindexRamo);
+        setBlockIndexCandidates.erase(pindexRamo);
+        m_chainman.m_failed_blocks.insert(pindexRamo);
+        if (m_chainman.m_best_header && m_chainman.m_best_header->GetAncestor(pindexRamo->nHeight) == pindexRamo) m_chainman.m_best_header = m_chain.Tip();
+        InvalidChainFound(pindexMostWork);   // m_best_invalid, m_best_header riportato sulla punta, avviso di forchetta, log
+        {   // marcatura del ramo, stato e finalizzato su disco SUBITO: un crash non deve farli perdere
+            BlockValidationState stato_scrittura;
+            if (!FlushStateToDisk(stato_scrittura, FlushStateMode::ALWAYS)) LogPrintf("WARNING: could not write to disk after refusing the deep reorg\n");
+        }
+        fInvalidFound = true;   // ActivateBestChain ricalcola la catena migliore; FindMostWorkChain scarta il ramo marcato
+        return true;
+    }
 
     // Disconnect active blocks which are no longer in the best chain.
     bool fBlocksDisconnected = false;
@@ -3584,6 +3750,7 @@ bool Chainstate::InvalidateBlock(BlockValidationState& state, CBlockIndex* pinde
 
         // Mark pindex (or the last disconnected block) as invalid, even when it never was in the main chain
         to_mark_failed->nStatus |= BLOCK_FAILED_VALID;
+        to_mark_failed->nStatus &= ~uint32_t{BLOCK_RIFIUTATO_BB};   // [1.3.0] deciso a mano da chi gestisce il nodo: non e' piu' un rifiuto nostro da dimenticare
         m_blockman.m_dirty_blockindex.insert(to_mark_failed);
         setBlockIndexCandidates.erase(to_mark_failed);
         m_chainman.m_failed_blocks.insert(to_mark_failed);
@@ -3626,7 +3793,7 @@ void Chainstate::ResetBlockFailureFlags(CBlockIndex *pindex) {
     // Remove the invalidity flag from this block and all its descendants.
     for (auto& [_, block_index] : m_blockman.m_block_index) {
         if (!block_index.IsValid() && block_index.GetAncestor(nHeight) == pindex) {
-            block_index.nStatus &= ~BLOCK_FAILED_MASK;
+            block_index.nStatus &= ~(BLOCK_FAILED_MASK | BLOCK_RIFIUTATO_BB);
             m_blockman.m_dirty_blockindex.insert(&block_index);
             if (block_index.IsValid(BLOCK_VALID_TRANSACTIONS) && block_index.HaveNumChainTxs() && setBlockIndexCandidates.value_comp()(m_chain.Tip(), &block_index)) {
                 setBlockIndexCandidates.insert(&block_index);
@@ -3642,7 +3809,7 @@ void Chainstate::ResetBlockFailureFlags(CBlockIndex *pindex) {
     // Remove the invalidity flag from all ancestors too.
     while (pindex != nullptr) {
         if (pindex->nStatus & BLOCK_FAILED_MASK) {
-            pindex->nStatus &= ~BLOCK_FAILED_MASK;
+            pindex->nStatus &= ~(BLOCK_FAILED_MASK | BLOCK_RIFIUTATO_BB);
             m_blockman.m_dirty_blockindex.insert(pindex);
             m_chainman.m_failed_blocks.erase(pindex);
         }
@@ -3979,7 +4146,19 @@ static bool ContextualCheckBlockHeader(const CBlockHeader& block, BlockValidatio
     // Check proof of work
     const Consensus::Params& consensusParams = chainman.GetConsensus();
     if (!BBNBitsAmmessi(pindexPrev, block, consensusParams))   // Bitcoboost 1.2.0: uguali ai richiesti, o un livello d'emergenza indietro
+    {
+        // [1.3.0] Valido per la 1.2.0 e non per noi: rifiutato, ma senza staccare chi lo manda. E' un nodo non aggiornato, non un bugiardo:
+        // se lo stacchiamo non puo' scaricare il nostro ramo e resta diviso per sempre. La fatica del blocco e' gia' stata controllata.
+        if (BBSoloRegolaVecchia(pindexPrev, block, consensusParams)) {
+            static int64_t ultima_riga GUARDED_BY(::cs_main){0};
+            if (const int64_t adesso{GetTime()}; adesso < ultima_riga || adesso >= ultima_riga + 60) {
+                ultima_riga = adesso;
+                LogPrintf("BB-OLD-RULE: refused block %s (height %d): its emergency discount is valid only under the 1.2.0 rules\n", block.GetHash().ToString(), nHeight);
+            }
+            return state.Invalid(BlockValidationResult::BLOCK_RECENT_CONSENSUS_CHANGE, "bad-diffbits", "emergency discount only valid under 1.2.0 rules");
+        }
         return state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, "bad-diffbits", "incorrect proof of work");
+    }
 
     // Check against checkpoints
     if (chainman.m_options.checkpoints_enabled) {
@@ -4076,6 +4255,15 @@ static bool ContextualCheckBlock(const CBlock& block, BlockValidationState& stat
     return true;
 }
 
+bool ChainstateManager::RifiutatoDaRegoleNostreBB(const CBlockIndex* pindex) const
+{
+    AssertLockHeld(cs_main);
+    if (!pindex || !(pindex->nStatus & BLOCK_FAILED_MASK)) return false;
+    const CBlockIndex* primo = pindex;   // il primo blocco marcato del ramo: e' lui che dice perche'
+    while (primo->pprev && (primo->pprev->nStatus & BLOCK_FAILED_MASK)) primo = primo->pprev;
+    return primo->nStatus & BLOCK_RIFIUTATO_BB;
+}
+
 bool ChainstateManager::AcceptBlockHeader(const CBlockHeader& block, BlockValidationState& state, CBlockIndex** ppindex, bool min_pow_checked)
 {
     AssertLockHeld(cs_main);
@@ -4091,10 +4279,11 @@ bool ChainstateManager::AcceptBlockHeader(const CBlockHeader& block, BlockValida
                 *ppindex = pindex;
             if (pindex->nStatus & BLOCK_FAILED_MASK) {
                 LogPrint(BCLog::VALIDATION, "%s: block %s is marked invalid\n", __func__, hash.ToString());
-                return state.Invalid(BlockValidationResult::BLOCK_CACHED_INVALID, "duplicate");
+                return state.Invalid(RifiutatoDaRegoleNostreBB(pindex) ? BlockValidationResult::BLOCK_RECENT_CONSENSUS_CHANGE : BlockValidationResult::BLOCK_CACHED_INVALID, "duplicate");
             }
             return true;
         }
+        if (m_regola_vecchia_bb.count(hash)) return state.Invalid(BlockValidationResult::BLOCK_RECENT_CONSENSUS_CHANGE, "bad-diffbits", "already refused: emergency discount only valid under 1.2.0 rules");
 
         if (!CheckBlockHeader(block, state, GetConsensus())) {
             LogPrint(BCLog::VALIDATION, "%s: Consensus::CheckBlockHeader: %s, %s\n", __func__, hash.ToString(), state.ToString());
@@ -4111,9 +4300,13 @@ bool ChainstateManager::AcceptBlockHeader(const CBlockHeader& block, BlockValida
         pindexPrev = &((*mi).second);
         if (pindexPrev->nStatus & BLOCK_FAILED_MASK) {
             LogPrint(BCLog::VALIDATION, "header %s has prev block invalid: %s\n", hash.ToString(), block.hashPrevBlock.ToString());
-            return state.Invalid(BlockValidationResult::BLOCK_INVALID_PREV, "bad-prevblk");
+            return state.Invalid(RifiutatoDaRegoleNostreBB(pindexPrev) ? BlockValidationResult::BLOCK_RECENT_CONSENSUS_CHANGE : BlockValidationResult::BLOCK_INVALID_PREV, "bad-prevblk");
         }
         if (!ContextualCheckBlockHeader(block, state, m_blockman, *this, pindexPrev)) {
+            if (state.GetResult() == BlockValidationResult::BLOCK_RECENT_CONSENSUS_CHANGE && m_regola_vecchia_bb.insert(hash).second) {
+                m_regola_vecchia_ordine_bb.push_back(hash);
+                if (m_regola_vecchia_ordine_bb.size() > 1000) { m_regola_vecchia_bb.erase(m_regola_vecchia_ordine_bb.front()); m_regola_vecchia_ordine_bb.pop_front(); }
+            }
             LogPrint(BCLog::VALIDATION, "%s: Consensus::ContextualCheckBlockHeader: %s, %s\n", __func__, hash.ToString(), state.ToString());
             return false;
         }
@@ -4152,7 +4345,7 @@ bool ChainstateManager::AcceptBlockHeader(const CBlockHeader& block, BlockValida
                         invalid_walk = invalid_walk->pprev;
                     }
                     LogPrint(BCLog::VALIDATION, "header %s has prev block invalid: %s\n", hash.ToString(), block.hashPrevBlock.ToString());
-                    return state.Invalid(BlockValidationResult::BLOCK_INVALID_PREV, "bad-prevblk");
+                    return state.Invalid(RifiutatoDaRegoleNostreBB(pindexPrev) ? BlockValidationResult::BLOCK_RECENT_CONSENSUS_CHANGE : BlockValidationResult::BLOCK_INVALID_PREV, "bad-prevblk");
                 }
             }
         }
@@ -4359,6 +4552,7 @@ bool ChainstateManager::ProcessNewBlock(const std::shared_ptr<const CBlock>& blo
         }
         if (!ret) {
             GetMainSignals().BlockChecked(*block, state);
+            if (state.GetResult() == BlockValidationResult::BLOCK_RECENT_CONSENSUS_CHANGE) return false;   // [1.3.0] gia' segnalato; chi lo rimanda non riempie il registro
             return error("%s: AcceptBlock FAILED (%s)", __func__, state.ToString());
         }
     }
@@ -4452,6 +4646,22 @@ bool Chainstate::LoadChainTip()
         return false;
     }
     m_chain.SetTip(*pindex);
+    // [1.3.0] I blocchi gia' su disco non passano piu' dal controllo dei nBits: un nodo aggiornato in ritardo terrebbe un ramo con lo
+    // sconto vecchio, vietato, e il limite ai riordini lo renderebbe definitivo. Si ricontrolla la catena attiva dall'altezza della regola.
+    {
+        const Consensus::Params& cons = m_chainman.GetConsensus();
+        if (cons.nEmergenzaCorrettaHeight > 0) {
+            for (int h = std::max<int>(1, (int)cons.nEmergenzaCorrettaHeight); h <= m_chain.Height(); h++) {
+                const CBlockIndex* b = m_chain[h];
+                if (!BBNBitsAmmessi(b->pprev, b->GetBlockHeader(), cons)) {
+                    LogPrintf("ERROR: block %s (height %d) breaks the corrected emergency discount rule, active from height %d. This node was "
+                              "upgraded after that height and follows an invalid branch: restart it ONCE with -reindex-chainstate -forgetrefused (or with -reindex). For the next 2 hours the deep reorg limit does not protect it: do not credit payments\n", b->GetBlockHash().ToString(), h, (int)cons.nEmergenzaCorrettaHeight);
+                    return false;
+                }
+            }
+        }
+    }
+    RipristinaFinalizzatoBB();   // [1.3.0] il finalizzato sopravvive al riavvio
     PruneBlockIndexCandidates();
 
     tip = m_chain.Tip();
@@ -4742,8 +4952,15 @@ bool ChainstateManager::LoadBlockIndex()
         std::sort(vSortedByHeight.begin(), vSortedByHeight.end(),
                   CBlockIndexHeightOnlyComparator());
 
+        int scordati_bb = 0;
         for (CBlockIndex* pindex : vSortedByHeight) {
             if (m_interrupt) return false;
+            if (m_scorda_rifiuti_bb && (pindex->nStatus & BLOCK_FAILED_MASK)) {   // [1.3.0] in ordine di altezza: prima il marchio, poi i discendenti
+                const uint32_t prima = pindex->nStatus;
+                if (pindex->nStatus & BLOCK_RIFIUTATO_BB) pindex->nStatus &= ~(uint32_t{BLOCK_FAILED_VALID} | BLOCK_RIFIUTATO_BB);
+                if (!pindex->pprev || !(pindex->pprev->nStatus & BLOCK_FAILED_MASK)) pindex->nStatus &= ~uint32_t{BLOCK_FAILED_CHILD};
+                if (pindex->nStatus != prima) { m_blockman.m_dirty_blockindex.insert(pindex); scordati_bb++; }
+            }
             // If we have an assumeutxo-based chainstate, then the snapshot
             // block will be a candidate for the tip, but it may not be
             // VALID_TRANSACTIONS (eg if we haven't yet downloaded the block),
@@ -4762,6 +4979,10 @@ bool ChainstateManager::LoadBlockIndex()
             }
             if (pindex->IsValid(BLOCK_VALID_TREE) && (m_best_header == nullptr || CBlockIndexWorkComparator()(m_best_header, pindex)))
                 m_best_header = pindex;
+        }
+        if (m_scorda_rifiuti_bb) {   // subito su disco: un processo ucciso fra poco non deve ritrovarsi lo stato vuoto e i marchi vecchi
+            LogPrintf("-forgetrefused: cleared the mark on %d blocks refused by the new rules\n", scordati_bb);
+            if (scordati_bb && !m_blockman.WriteBlockIndexDB()) return false;
         }
 
         needs_init = m_blockman.m_block_index.empty();
